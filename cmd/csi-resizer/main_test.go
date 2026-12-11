@@ -18,8 +18,11 @@ package main
 
 import (
 	"flag"
+	"reflect"
 	"testing"
 	"time"
+
+	"github.com/kubernetes-csi/external-resizer/v2/pkg/csi"
 )
 
 func TestResolveOperationTimeouts(t *testing.T) {
@@ -97,6 +100,30 @@ func TestResolveOperationTimeouts(t *testing.T) {
 			}
 			if gotModify != tt.wantModify {
 				t.Errorf("modify timeout = %v, want %v", gotModify, tt.wantModify)
+			}
+		})
+	}
+}
+
+func TestGetNodeTopology(t *testing.T) {
+	tests := []struct {
+		name     string
+		topology map[string]string
+		wantErr  bool
+	}{
+		{name: "driver reports topology", topology: map[string]string{"topology.hostpath.csi/node": "node-a"}},
+		{name: "driver reports no topology", topology: nil, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := csi.NewMockClient("mock", false, true, false, true, true)
+			client.SetNodeTopology(tc.topology)
+			got, err := getNodeTopology(client, time.Second)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("getNodeTopology() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if !tc.wantErr && !reflect.DeepEqual(got, tc.topology) {
+				t.Errorf("getNodeTopology() = %v, expected %v", got, tc.topology)
 			}
 		})
 	}

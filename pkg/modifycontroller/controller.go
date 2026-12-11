@@ -72,6 +72,9 @@ type modifyController struct {
 	uncertainPVCs sync.Map
 	// slowSet tracks PVCs for which modification failed with infeasible error and should be retried at slower rate.
 	slowSet *slowset.SlowSet
+	// nodeTopology is set when running in node-deployment mode. When non-nil,
+	// only PVs with nodeAffinity satisfied by these topology segments are processed.
+	nodeTopology map[string]string
 }
 
 // NewModifyController returns a ModifyController.
@@ -83,7 +86,8 @@ func NewModifyController(
 	maxRetryInterval time.Duration,
 	extraModifyMetadata bool,
 	informerFactory informers.SharedInformerFactory,
-	pvcRateLimiter workqueue.TypedRateLimiter[string]) ModifyController {
+	pvcRateLimiter workqueue.TypedRateLimiter[string],
+	nodeTopology map[string]string) ModifyController {
 	pvInformer := informerFactory.Core().V1().PersistentVolumes()
 	pvcInformer := informerFactory.Core().V1().PersistentVolumeClaims()
 	vacInformer := informerFactory.Storage().V1().VolumeAttributesClasses()
@@ -112,6 +116,7 @@ func NewModifyController(
 		eventRecorder:       eventRecorder,
 		extraModifyMetadata: extraModifyMetadata,
 		slowSet:             slowset.NewSlowSet(maxRetryInterval),
+		nodeTopology:        nodeTopology,
 	}
 	// Add a resync period as the PVC's request modify can be modified again when we are handling
 	// a previous modify request of the same PVC.
@@ -291,6 +296,11 @@ func (ctrl *modifyController) syncPVC(key string) error {
 	// 2. PVC is in Bound state
 	if pv.Spec.CSI == nil || pv.Spec.CSI.Driver != ctrl.name {
 		klog.V(7).InfoS("Skipping PV provisioned by different driver", "PV", klog.KObj(pv))
+		return nil
+	}
+
+	if !util.PVBelongsToNode(pv, ctrl.nodeTopology) {
+		klog.V(4).InfoS("PV does not belong to this node, skipping", "PV", klog.KObj(pv), "nodeTopology", ctrl.nodeTopology)
 		return nil
 	}
 

@@ -243,7 +243,8 @@ func TestController(t *testing.T) {
 			kubeClient, time.Second,
 			informerFactory, workqueue.DefaultTypedControllerRateLimiter[string](),
 			!test.disableVolumeInUseErrorHandler,
-			2*time.Minute /* maxRetryInterval */)
+			2*time.Minute, /* maxRetryInterval */
+			nil /* nodeTopology */)
 
 		ctrlInstance, _ := controller.(*resizeController)
 
@@ -411,4 +412,75 @@ func fakeK8s(objs []runtime.Object) (kubernetes.Interface, informers.SharedInfor
 	client := fake.NewSimpleClientset(objs...)
 	informerFactory := informers.NewSharedInformerFactory(client, 0)
 	return client, informerFactory
+}
+
+func TestSyncPVCNodeDeployment(t *testing.T) {
+	fsVolumeMode := v1.PersistentVolumeFilesystem
+	pvWithAffinity := func(node string) *v1.PersistentVolume {
+		pv := createPV(1, "testPVC", defaultNS, "foobar", &fsVolumeMode)
+		pv.Annotations[util.AnnPreResizeCapacity] = "1Gi"
+		pv.Spec.NodeAffinity = &v1.VolumeNodeAffinity{
+			Required: &v1.NodeSelector{
+				NodeSelectorTerms: []v1.NodeSelectorTerm{{
+					MatchExpressions: []v1.NodeSelectorRequirement{
+						{Key: "topology.hostpath.csi/node", Operator: v1.NodeSelectorOpIn, Values: []string{node}},
+					},
+				}},
+			},
+		}
+		return pv
+	}
+
+	nodeA := map[string]string{"topology.hostpath.csi/node": "node-a"}
+	tests := []struct {
+		name         string
+		topology     map[string]string
+		pvNode       string
+		expectHandle bool
+	}{
+		{name: "PV on another node is skipped", topology: nodeA, pvNode: "node-b", expectHandle: false},
+		{name: "PV on this node is resized", topology: nodeA, pvNode: "node-a", expectHandle: true},
+		{name: "node filtering disabled", topology: nil, pvNode: "node-b", expectHandle: true},
+	}
+
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.AnnotateFsResize, true)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			client := csi.NewMockClient("mock", true, true, false, true, true)
+			driverName, _ := client.GetDriverName(t.Context())
+
+			pvc := createPVC(2, 1)
+			pv := pvWithAffinity(test.pvNode)
+			pv.Spec.CSI.Driver = driverName
+
+			kubeClient, informerFactory := fakeK8s([]runtime.Object{pvc, pv})
+			csiResizer, err := resizer.NewResizerFromClient(client, 15*time.Second, kubeClient, driverName)
+			if err != nil {
+				t.Fatalf("unable to create resizer: %v", err)
+			}
+			controller := NewResizeController(driverName, csiResizer,
+				kubeClient, time.Second,
+				informerFactory, workqueue.DefaultTypedControllerRateLimiter[string](),
+				true, 2*time.Minute, test.topology)
+			ctrlInstance := controller.(*resizeController)
+			ctrlInstance.claims.Add(pvc)
+			ctrlInstance.volumes.Add(pv)
+
+			if err := ctrlInstance.syncPVC(defaultNS + "/" + pvc.Name); err != nil {
+				t.Fatalf("unexpected syncPVC error: %v", err)
+			}
+
+			if handled := client.GetExpandCount() > 0; handled != test.expectHandle {
+				t.Errorf("expand called = %v, expected %v", handled, test.expectHandle)
+			}
+			got, err := kubeClient.CoreV1().PersistentVolumes().Get(t.Context(), pv.Name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("unable to get PV: %v", err)
+			}
+			_, hasAnnotation := got.Annotations[util.AnnPreResizeCapacity]
+			if hasAnnotation == test.expectHandle {
+				t.Errorf("pre-resize annotation present = %v, expected %v", hasAnnotation, !test.expectHandle)
+			}
+		})
+	}
 }

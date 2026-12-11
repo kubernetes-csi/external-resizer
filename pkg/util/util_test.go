@@ -215,3 +215,57 @@ func TestMergePVCConditions(t *testing.T) {
 		})
 	}
 }
+
+func TestPVBelongsToNode(t *testing.T) {
+	const key = "topology.hostpath.csi/node"
+	in := func(k string, values ...string) v1.NodeSelectorRequirement {
+		return v1.NodeSelectorRequirement{Key: k, Operator: v1.NodeSelectorOpIn, Values: values}
+	}
+	pvWithTerms := func(terms ...v1.NodeSelectorTerm) *v1.PersistentVolume {
+		return &v1.PersistentVolume{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-pv"},
+			Spec: v1.PersistentVolumeSpec{
+				NodeAffinity: &v1.VolumeNodeAffinity{Required: &v1.NodeSelector{NodeSelectorTerms: terms}},
+			},
+		}
+	}
+	term := func(exprs ...v1.NodeSelectorRequirement) v1.NodeSelectorTerm {
+		return v1.NodeSelectorTerm{MatchExpressions: exprs}
+	}
+	nodeA := map[string]string{key: "node-a"}
+
+	tests := []struct {
+		name     string
+		topology map[string]string
+		pv       *v1.PersistentVolume
+		expected bool
+	}{
+		{"filtering disabled (nil topology)", nil, pvWithTerms(term(in(key, "node-b"))), true},
+		{"filtering disabled, PV without affinity", nil, &v1.PersistentVolume{}, true},
+		{"matching affinity", nodeA, pvWithTerms(term(in(key, "node-a"))), true},
+		{"non-matching affinity", nodeA, pvWithTerms(term(in(key, "node-b"))), false},
+		{"PV without affinity (not a node-local volume)", nodeA, &v1.PersistentVolume{}, false},
+		{"PV with nil required selector", nodeA, &v1.PersistentVolume{Spec: v1.PersistentVolumeSpec{NodeAffinity: &v1.VolumeNodeAffinity{}}}, false},
+		{"matching in second term (OR)", nodeA, pvWithTerms(term(in(key, "node-b")), term(in(key, "node-a"))), true},
+		{"all expressions of a term must match (AND)", nodeA, pvWithTerms(term(in(key, "node-a"), in(key, "node-b"))), false},
+		{"several values", nodeA, pvWithTerms(term(in(key, "node-b", "node-a"))), true},
+		{"other key with the same value does not match", nodeA, pvWithTerms(term(in("topology.kubernetes.io/zone", "node-a"))), false},
+		{"key missing from node topology", map[string]string{"other": "node-a"}, pvWithTerms(term(in(key, "node-a"))), false},
+		{"matchFields never matches", nodeA, pvWithTerms(v1.NodeSelectorTerm{MatchFields: []v1.NodeSelectorRequirement{{Key: "metadata.name", Operator: v1.NodeSelectorOpIn, Values: []string{"node-b"}}}}), false},
+		{"matchFields term does not hide a matching term", nodeA, pvWithTerms(v1.NodeSelectorTerm{MatchFields: []v1.NodeSelectorRequirement{{Key: "metadata.name", Operator: v1.NodeSelectorOpIn, Values: []string{"node-b"}}}}, term(in(key, "node-a"))), true},
+		{"matchFields combined with a matching expression", nodeA, pvWithTerms(v1.NodeSelectorTerm{MatchExpressions: []v1.NodeSelectorRequirement{in(key, "node-a")}, MatchFields: []v1.NodeSelectorRequirement{{Key: "metadata.name", Operator: v1.NodeSelectorOpIn, Values: []string{"node-b"}}}}), false},
+		{"empty topology is not the same as disabled", map[string]string{}, pvWithTerms(term(in(key, "node-a"))), false},
+		{"NotIn", nodeA, pvWithTerms(term(v1.NodeSelectorRequirement{Key: key, Operator: v1.NodeSelectorOpNotIn, Values: []string{"node-b"}})), true},
+		{"Exists", nodeA, pvWithTerms(term(v1.NodeSelectorRequirement{Key: key, Operator: v1.NodeSelectorOpExists})), true},
+		{"multi-key topology", map[string]string{key: "node-a", "zone": "z1"}, pvWithTerms(term(in(key, "node-a"), in("zone", "z1"))), true},
+		{"host name differing from node name", map[string]string{"kubernetes.io/hostname": "host-1"}, pvWithTerms(term(in("kubernetes.io/hostname", "host-1"))), true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := PVBelongsToNode(tc.pv, tc.topology); got != tc.expected {
+				t.Errorf("PVBelongsToNode() = %v, expected %v", got, tc.expected)
+			}
+		})
+	}
+}

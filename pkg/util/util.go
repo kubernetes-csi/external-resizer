@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
+	corev1helpers "k8s.io/component-helpers/scheduling/corev1"
 	"k8s.io/klog/v2"
 )
 
@@ -283,4 +284,34 @@ func IsInfeasibleError(err error) bool {
 	// All other errors mean that operation either did not
 	// even start or failed. It is for sure not in progress.
 	return false
+}
+
+// PVBelongsToNode returns true if the PV's nodeAffinity is satisfied by the
+// node topology segments reported by the CSI driver, or if node filtering is
+// disabled (nodeTopology is nil). PVs without nodeAffinity are not processed by
+// any instance when node filtering is enabled, as they are assumed to not be
+// node-local volumes.
+func PVBelongsToNode(pv *v1.PersistentVolume, nodeTopology map[string]string) bool {
+	if nodeTopology == nil {
+		return true
+	}
+	na := pv.Spec.NodeAffinity
+	if na == nil || na.Required == nil {
+		return false
+	}
+	// The node built below has no name, so a term with matchFields would
+	// match on every node. Drop such terms: they never match.
+	selector := &v1.NodeSelector{}
+	for _, term := range na.Required.NodeSelectorTerms {
+		if len(term.MatchFields) == 0 {
+			selector.NodeSelectorTerms = append(selector.NodeSelectorTerms, term)
+		}
+	}
+	node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Labels: nodeTopology}}
+	match, err := corev1helpers.MatchNodeSelectorTerms(node, selector)
+	if err != nil {
+		klog.ErrorS(err, "Failed to match PV node affinity", "PV", klog.KObj(pv))
+		return false
+	}
+	return match
 }
