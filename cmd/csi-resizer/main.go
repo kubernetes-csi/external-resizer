@@ -83,6 +83,8 @@ var (
 
 	handleVolumeInUseError = flag.Bool("handle-volume-inuse-error", true, "Flag to turn on/off capability to handle volume in use error in resizer controller. Defaults to true if not set.")
 
+	enableNodeDeployment = flag.Bool("node-deployment", false, "Enables deploying the external-resizer together with a CSI driver on nodes to manage node-local volumes. Only volumes whose node affinity matches the topology the driver reports in NodeGetInfo are handled. Mutually exclusive with --leader-election.")
+
 	featureGates map[string]bool
 
 	version = "unknown"
@@ -130,6 +132,11 @@ func main() {
 		os.Exit(0)
 	}
 	klog.InfoS("Version", "version", version)
+
+	if *enableNodeDeployment && standardflags.Configuration.LeaderElection {
+		klog.ErrorS(nil, "Cannot use --node-deployment with --leader-election")
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
+	}
 
 	if standardflags.Configuration.MetricsAddress != "" && standardflags.Configuration.HttpEndpoint != "" {
 		klog.ErrorS(nil, "Only one of `--metrics-address` and `--http-endpoint` can be set.")
@@ -213,6 +220,16 @@ func main() {
 		csiClient = migratedCsiClient
 	}
 
+	var nodeTopology map[string]string
+	if *enableNodeDeployment {
+		nodeTopology, err = getNodeTopology(csiClient, *timeout)
+		if err != nil {
+			klog.ErrorS(err, "Failed to get node topology for --node-deployment")
+			klog.FlushAndExit(klog.ExitFlushTimeout, 1)
+		}
+		klog.InfoS("Running in node-deployment mode", "topology", nodeTopology)
+	}
+
 	// Add default legacy registry so that metrics manager serves Go runtime and process metrics.
 	// Also registers the `k8s.io/component-base/` work queue and leader election metrics we anonymously import.
 	metricsManager.WithAdditionalRegistry(legacyregistry.DefaultGatherer)
@@ -267,7 +284,7 @@ func main() {
 		resizerName := csiResizer.Name()
 		rc = controller.NewResizeController(resizerName, csiResizer, kubeClient, *resyncPeriod, informerFactory,
 			workqueue.NewTypedItemExponentialFailureRateLimiter[string](*retryIntervalStart, *retryIntervalMax),
-			*handleVolumeInUseError, *retryIntervalMax)
+			*handleVolumeInUseError, *retryIntervalMax, nodeTopology)
 
 		leaseHolder = resizerName
 	}
@@ -279,7 +296,8 @@ func main() {
 		if utilfeature.DefaultFeatureGate.Enabled(features.VolumeAttributesClass) {
 			mc = modifycontroller.NewModifyController(modifierName, csiModifier, kubeClient, *resyncPeriod,
 				*retryIntervalMax, *extraModifyMetadata, informerFactory,
-				workqueue.NewTypedItemExponentialFailureRateLimiter[string](*retryIntervalStart, *retryIntervalMax))
+				workqueue.NewTypedItemExponentialFailureRateLimiter[string](*retryIntervalStart, *retryIntervalMax),
+				nodeTopology)
 		}
 
 		if leaseHolder == "" {
@@ -343,6 +361,22 @@ func main() {
 		mux,
 		utilfeature.DefaultFeatureGate.Enabled(features.ReleaseLeaderElectionOnExit),
 	)
+}
+
+// getNodeTopology returns the topology segments the driver reports for this
+// node. They identify the node-local volumes this instance owns, so it is an
+// error if the driver reports none.
+func getNodeTopology(client csi.Client, timeout time.Duration) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	topology, err := client.GetNodeTopology(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(topology) == 0 {
+		return nil, errors.New("CSI driver reports no node topology segments in NodeGetInfo")
+	}
+	return topology, nil
 }
 
 func getDriverName(client csi.Client, timeout time.Duration) (string, error) {

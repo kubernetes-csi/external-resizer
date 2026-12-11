@@ -444,7 +444,8 @@ func setupFakeK8sEnvironment(t *testing.T, client *csi.MockClient, initialObject
 	controller := NewModifyController(driverName,
 		csiModifier, kubeClient,
 		0 /* resyncPeriod */, 2*time.Minute, false, informerFactory,
-		workqueue.DefaultTypedControllerRateLimiter[string]())
+		workqueue.DefaultTypedControllerRateLimiter[string](),
+		nil /* nodeTopology */)
 
 	/* Start informers and ModifyController*/
 	informerFactory.Start(ctx.Done())
@@ -453,4 +454,51 @@ func setupFakeK8sEnvironment(t *testing.T, client *csi.MockClient, initialObject
 	ctrlInstance.init(ctx)
 
 	return ctrlInstance
+}
+
+func TestSyncPVCNodeDeployment(t *testing.T) {
+	pvWithAffinity := func(node string) *v1.PersistentVolume {
+		pv := createTestPV(1, pvcName, pvcNamespace, "foobaz" /*pvcUID*/, &fsVolumeMode, testVac)
+		pv.Spec.NodeAffinity = &v1.VolumeNodeAffinity{
+			Required: &v1.NodeSelector{
+				NodeSelectorTerms: []v1.NodeSelectorTerm{{
+					MatchExpressions: []v1.NodeSelectorRequirement{
+						{Key: "topology.hostpath.csi/node", Operator: v1.NodeSelectorOpIn, Values: []string{node}},
+					},
+				}},
+			},
+		}
+		return pv
+	}
+	pvc := createTestPVC(pvcName, targetVac /*vacName*/, testVac /*curVacName*/, testVac /*targetVacName*/)
+
+	nodeA := map[string]string{"topology.hostpath.csi/node": "node-a"}
+	tests := []struct {
+		name         string
+		topology     map[string]string
+		pv           *v1.PersistentVolume
+		expectModify bool
+	}{
+		{name: "PV on another node is skipped", topology: nodeA, pv: pvWithAffinity("node-b"), expectModify: false},
+		{name: "PV on this node is modified", topology: nodeA, pv: pvWithAffinity("node-a"), expectModify: true},
+		{name: "node filtering disabled", topology: nil, pv: pvWithAffinity("node-b"), expectModify: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			client := csi.NewMockClient(testDriverName, false, false, true, true, true)
+			initialObjects := []runtime.Object{pvc, test.pv, testVacObject, targetVacObject}
+			ctrlInstance := setupFakeK8sEnvironment(t, client, initialObjects)
+			ctrlInstance.nodeTopology = test.topology
+
+			if err := ctrlInstance.syncPVC(pvcNamespace + "/" + pvcName); err != nil {
+				t.Fatalf("unexpected syncPVC error: %v", err)
+			}
+
+			modified := client.GetModifyCount() > 0
+			if modified != test.expectModify {
+				t.Fatalf("expected modify=%v, got modify count %d", test.expectModify, client.GetModifyCount())
+			}
+		})
+	}
 }

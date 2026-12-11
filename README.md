@@ -49,7 +49,7 @@ Note that the external-resizer does not scale with more replicas. Only one exter
 
 * `--csi-address <path to CSI socket>`: This is the path to the CSI driver socket inside the pod that the external-resizer container will use to issue CSI operations (`/run/csi/socket` is used by default).
 
-* `--leader-election`: Enables leader election. This is mandatory when there are multiple replicas of the same external-resizer running for one CSI driver. Only one of them may be active (=leader). A new leader will be re-elected when current leader dies or becomes unresponsive for ~15 seconds.
+* `--leader-election`: Enables leader election. This is mandatory when there are multiple replicas of the same external-resizer running for one CSI driver, unless `--node-deployment` is used. Only one of them may be active (=leader). A new leader will be re-elected when current leader dies or becomes unresponsive for ~15 seconds.
 
 * `--leader-election-namespace`: Namespace where the leader election resource lives. Defaults to the pod namespace if not set.
 
@@ -58,6 +58,8 @@ Note that the external-resizer does not scale with more replicas. Only one exter
 * `--leader-election-renew-deadline <duration>`: Duration, in seconds, that the acting leader will retry refreshing leadership before giving up. Defaults to 10 seconds.
 
 * `--leader-election-retry-period <duration>`: Duration, in seconds, the LeaderElector clients should wait between tries of actions. Defaults to 5 seconds.
+
+* `--node-deployment`: Enables deploying the external-resizer together with a CSI driver on nodes to manage node-local volumes. When enabled, each resizer instance only handles resize and volume modification (VolumeAttributesClass) operations for PVs whose node affinity matches the topology the driver reports for the local node in `NodeGetInfo`. Mutually exclusive with `--leader-election`. Off by default.
 
 * `--timeout <duration>`: Timeout of all calls to CSI driver. It should be set to value that accommodates majority of `ControllerExpandVolume` calls. 10 seconds is used by default.
 
@@ -96,6 +98,19 @@ Note that the external-resizer does not scale with more replicas. Only one exter
 * `--automaxprocs`:  flag to set the `GOMAXPROCS` environment variable to match the configured Linux container CPU quota.
 
 * All glog / klog arguments are supported, such as `-v <log level>` or `-alsologtostderr`.
+
+### Distributed resizing
+
+For CSI drivers that manage node-local volumes (e.g., LVM, hostpath), it is common to deploy the driver as a DaemonSet with sidecars running on each node. The `--node-deployment` flag enables this model for the external-resizer: each instance only processes resize and modify requests for volumes whose PV node affinity is satisfied by the topology segments the driver returns in `NodeGetInfo` (`AccessibleTopology`). The driver must report topology, otherwise the resizer exits at startup. The segments must identify the node: if several nodes report the same segments, all of them handle the same PV. PVs without node affinity are not processed by any instance, and node selector terms that use `matchFields` never match.
+
+To use this feature:
+
+1. Deploy the external-resizer as a sidecar in the DaemonSet alongside the CSI driver.
+2. Set `--node-deployment=true` and do not enable `--leader-election`.
+
+Every instance still watches all PVs and PVCs (and Pods, unless `--handle-volume-inuse-error=false`) in the cluster and only filters what it acts on, so each one needs cluster-wide read access and PV and PVC write access.
+
+This feature complements the `--node-deployment` flag available in external-provisioner and external-snapshotter.
 
 ### HTTP endpoint
 

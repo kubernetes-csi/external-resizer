@@ -46,6 +46,11 @@ type Client interface {
 	// in NodeGetCapabilities() gRPC call.
 	SupportsNodeResize(ctx context.Context) (bool, error)
 
+	// GetNodeTopology returns the accessible topology segments the driver
+	// reports in the NodeGetInfo() gRPC call. It is empty if the driver
+	// reports no topology.
+	GetNodeTopology(ctx context.Context) (map[string]string, error)
+
 	// SupportsControllerModify returns whether the CSI driver reports MODIFY_VOLUME
 	// in ControllerGetCapabilities() gRPC call.
 	SupportsControllerModify(ctx context.Context) (bool, error)
@@ -128,6 +133,14 @@ func (c *client) SupportsNodeResize(ctx context.Context) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+func (c *client) GetNodeTopology(ctx context.Context) (map[string]string, error) {
+	rsp, err := c.nodeClient.NodeGetInfo(ctx, &csi.NodeGetInfoRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("error getting node info: %v", err)
+	}
+	return rsp.GetAccessibleTopology().GetSegments(), nil
 }
 
 func (c *client) SupportsControllerModify(ctx context.Context) (bool, error) {

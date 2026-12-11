@@ -1192,6 +1192,10 @@ k8s.io/component-base/tracing
 k8s.io/component-base/tracing/api/v1
 k8s.io/component-base/version
 k8s.io/component-base/zpages/features
+# k8s.io/component-helpers v0.37.1
+## explicit; go 1.26.0
+k8s.io/component-helpers/scheduling/corev1
+k8s.io/component-helpers/scheduling/corev1/nodeaffinity
 # k8s.io/csi-translation-lib v0.37.1
 ## explicit; go 1.26.0
 k8s.io/csi-translation-lib

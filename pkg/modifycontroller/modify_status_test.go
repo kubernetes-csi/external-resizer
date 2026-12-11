@@ -170,7 +170,8 @@ func TestMarkControllerModifyVolumeStatus(t *testing.T) {
 			controller := NewModifyController(driverName,
 				csiModifier, kubeClient,
 				time.Second, 2*time.Minute, false, informerFactory,
-				workqueue.DefaultTypedControllerRateLimiter[string]())
+				workqueue.DefaultTypedControllerRateLimiter[string](),
+				nil /* nodeTopology */)
 
 			ctrlInstance, _ := controller.(*modifyController)
 
@@ -245,7 +246,8 @@ func TestMarkControllerModifyVolumeCompleted(t *testing.T) {
 			controller := NewModifyController(driverName,
 				csiModifier, kubeClient,
 				time.Second, 2*time.Minute, false, informerFactory,
-				workqueue.DefaultTypedControllerRateLimiter[string]())
+				workqueue.DefaultTypedControllerRateLimiter[string](),
+				nil /* nodeTopology */)
 
 			ctrlInstance, _ := controller.(*modifyController)
 
