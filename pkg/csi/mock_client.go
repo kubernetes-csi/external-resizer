@@ -46,6 +46,7 @@ type MockClient struct {
 	usedCapability                          atomic.Pointer[csi.VolumeCapability]
 	modifyMu                                sync.Mutex
 	modifiedParameters                      map[string]string
+	nodeTopology                            map[string]string
 }
 
 func (c *MockClient) GetDriverName(context.Context) (string, error) {
@@ -70,6 +71,14 @@ func (c *MockClient) SupportsNodeResize(context.Context) (bool, error) {
 
 func (c *MockClient) SupportsControllerSingleNodeMultiWriter(context.Context) (bool, error) {
 	return c.supportsControllerSingleNodeMultiWriter, nil
+}
+
+func (c *MockClient) GetNodeTopology(context.Context) (map[string]string, error) {
+	return c.nodeTopology, nil
+}
+
+func (c *MockClient) SetNodeTopology(topology map[string]string) {
+	c.nodeTopology = topology
 }
 
 func (c *MockClient) SetExpansionError(err error) {

@@ -80,6 +80,10 @@ type resizeController struct {
 	// a cache to store PersistentVolumeClaim objects
 	claims                 cache.Store
 	handleVolumeInUseError bool
+
+	// nodeTopology is set when running in node-deployment mode. When non-nil,
+	// only PVs with nodeAffinity satisfied by these topology segments are processed.
+	nodeTopology map[string]string
 }
 
 // NewResizeController returns a ResizeController.
@@ -91,7 +95,8 @@ func NewResizeController(
 	informerFactory informers.SharedInformerFactory,
 	pvcRateLimiter workqueue.TypedRateLimiter[string],
 	handleVolumeInUseError bool,
-	maxRetryInterval time.Duration) ResizeController {
+	maxRetryInterval time.Duration,
+	nodeTopology map[string]string) ResizeController {
 	pvInformer := informerFactory.Core().V1().PersistentVolumes()
 	pvcInformer := informerFactory.Core().V1().PersistentVolumeClaims()
 	eventBroadcaster := record.NewBroadcaster()
@@ -119,6 +124,7 @@ func NewResizeController(
 		finalErrorPVCs:         sets.New[string](),
 		usedPVCs:               newUsedPVCStore(),
 		handleVolumeInUseError: handleVolumeInUseError,
+		nodeTopology:           nodeTopology,
 	}
 
 	// Add a resync period as the PVC's request size can be resized again when we handling
@@ -363,6 +369,11 @@ func (ctrl *resizeController) syncPVC(key string) error {
 	pv, ok := volumeObj.(*v1.PersistentVolume)
 	if !ok {
 		return fmt.Errorf("expected volume but got %+v", volumeObj)
+	}
+
+	if !util.PVBelongsToNode(pv, ctrl.nodeTopology) {
+		klog.V(4).InfoS("PV does not belong to this node, skipping", "controller", ctrl.name, "PV", klog.KObj(pv), "nodeTopology", ctrl.nodeTopology)
+		return nil
 	}
 
 	if utilfeature.DefaultFeatureGate.Enabled(features.AnnotateFsResize) && ctrl.isNodeExpandComplete(pvc, pv) && metav1.HasAnnotation(pv.ObjectMeta, util.AnnPreResizeCapacity) {
