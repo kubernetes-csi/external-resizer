@@ -1,6 +1,7 @@
 package csi
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -41,6 +42,7 @@ type MockClient struct {
 	modifyCalled                            atomic.Int32
 	expansionError                          error
 	modifyError                             error
+	expandedCapacityBytes                   int64
 	checkMigratedLabel                      bool
 	usedSecrets                             atomic.Pointer[map[string]string]
 	usedCapability                          atomic.Pointer[csi.VolumeCapability]
@@ -84,6 +86,13 @@ func (c *MockClient) SetCheckMigratedLabel() {
 	c.checkMigratedLabel = true
 }
 
+// SetExpandedCapacity makes Expand return the given capacity as CapacityBytes
+// instead of the requested bytes, so tests can exercise a driver whose
+// realized capacity differs from the request.
+func (c *MockClient) SetExpandedCapacity(bytes int64) {
+	c.expandedCapacityBytes = bytes
+}
+
 func (c *MockClient) Expand(
 	ctx context.Context,
 	volumeID string,
@@ -107,7 +116,7 @@ func (c *MockClient) Expand(
 	c.expandCalled.Add(1)
 	c.usedSecrets.Store(&secrets)
 	c.usedCapability.Store(capability)
-	return requestBytes, c.supportsNodeResize, nil
+	return cmp.Or(c.expandedCapacityBytes, requestBytes), c.supportsNodeResize, nil
 }
 
 func (c *MockClient) GetExpandCount() int {
