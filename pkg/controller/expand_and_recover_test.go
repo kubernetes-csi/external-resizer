@@ -31,6 +31,9 @@ func TestExpandAndRecover(t *testing.T) {
 		pv                         *v1.PersistentVolume
 		disableNodeExpansion       bool
 		disableControllerExpansion bool
+		// roundUpBytes makes the mock driver return a capacity this many bytes
+		// larger than requested, emulating CSI round-up.
+		roundUpBytes int64
 
 		// expectations of test
 		expectedResizeStatus                     v1.ClaimResourceStatus
@@ -154,6 +157,33 @@ func TestExpandAndRecover(t *testing.T) {
 			expectedAllocatedSize: resource.MustParse("3G"),
 			expectResizeCall:      false,
 		},
+		{
+			// Driver rounds the 2G request up to 3G; allocatedResources must follow
+			// the provisioned capacity, not stay at the requested 2G, so the kubelet
+			// node expander does not busy-loop (desired==actual) and quota is not
+			// undercharged.
+			name:                  "pvc.spec.size > pv.spec.size, driver rounds up, node expansion required",
+			pvc:                   testutil.GetTestPVC("test-vol0", "2G", "1G", "", ""),
+			pv:                    createPV(1, "claim01", defaultNS, "test-uid", &fsVolumeMode),
+			roundUpBytes:          1000000000, // 2G requested -> 3G provisioned
+			expectedResizeStatus:  v1.PersistentVolumeClaimNodeResizePending,
+			expectedAllocatedSize: resource.MustParse("3G"),
+			expectResizeCall:      true,
+		},
+		{
+			// Same round-up, but the driver does not require node expansion. The
+			// controller finishes the resize; both Status.Capacity and
+			// allocatedResources must reflect the provisioned 3G.
+			name:                                     "pvc.spec.size > pv.spec.size, driver rounds up, disable_node_expansion=true",
+			pvc:                                      testutil.GetTestPVC("test-vol0", "2G", "1G", "", ""),
+			pv:                                       createPV(1, "claim01", defaultNS, "test-uid", &fsVolumeMode),
+			disableNodeExpansion:                     true,
+			roundUpBytes:                             1000000000, // 2G requested -> 3G provisioned
+			expectedResizeStatus:                     "",
+			expectNodeExpansionNotRequiredAnnotation: true,
+			expectedAllocatedSize:                    resource.MustParse("3G"),
+			expectResizeCall:                         true,
+		},
 	}
 	for i := range tests {
 		test := tests[i]
@@ -162,6 +192,9 @@ func TestExpandAndRecover(t *testing.T) {
 			driverName, _ := client.GetDriverName(context.TODO())
 			if test.expansionError != nil {
 				client.SetExpansionError(test.expansionError)
+			}
+			if test.roundUpBytes != 0 {
+				client.SetRoundUpBytes(test.roundUpBytes)
 			}
 
 			var initialObjects []runtime.Object
