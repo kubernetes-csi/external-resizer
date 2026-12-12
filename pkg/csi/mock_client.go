@@ -39,6 +39,7 @@ type MockClient struct {
 	supportsControllerSingleNodeMultiWriter bool
 	expandCalled                            atomic.Int32
 	modifyCalled                            atomic.Int32
+	roundUpBytes                            int64
 	expansionError                          error
 	modifyError                             error
 	checkMigratedLabel                      bool
@@ -76,6 +77,13 @@ func (c *MockClient) SetExpansionError(err error) {
 	c.expansionError = err
 }
 
+// SetRoundUpBytes makes a successful Expand return a capacity larger than
+// requested by the given number of bytes, emulating a CSI driver that rounds
+// capacity up (e.g. to a whole GiB).
+func (c *MockClient) SetRoundUpBytes(b int64) {
+	c.roundUpBytes = b
+}
+
 func (c *MockClient) SetModifyError(err error) {
 	c.modifyError = err
 }
@@ -107,7 +115,7 @@ func (c *MockClient) Expand(
 	c.expandCalled.Add(1)
 	c.usedSecrets.Store(&secrets)
 	c.usedCapability.Store(capability)
-	return requestBytes, c.supportsNodeResize, nil
+	return requestBytes + c.roundUpBytes, c.supportsNodeResize, nil
 }
 
 func (c *MockClient) GetExpandCount() int {

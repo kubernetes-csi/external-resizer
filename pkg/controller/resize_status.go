@@ -67,7 +67,9 @@ func (ctrl *resizeController) markControllerResizeInProgress(
 }
 
 // markForPendingNodeExpansion sets pvc.Status.ResizeStatus for node expansion.
-func (ctrl *resizeController) markForPendingNodeExpansion(pvc *v1.PersistentVolumeClaim) (*v1.PersistentVolumeClaim, error) {
+// newSize is the capacity the driver actually provisioned (as returned by
+// ControllerExpandVolume), which may be larger than the requested size.
+func (ctrl *resizeController) markForPendingNodeExpansion(pvc *v1.PersistentVolumeClaim, newSize resource.Quantity) (*v1.PersistentVolumeClaim, error) {
 	pvcCondition := v1.PersistentVolumeClaimCondition{
 		Type:               v1.PersistentVolumeClaimFileSystemResizePending,
 		Status:             v1.ConditionTrue,
@@ -83,6 +85,14 @@ func (ctrl *resizeController) markForPendingNodeExpansion(pvc *v1.PersistentVolu
 	newPVC = ctrl.removeNodeExpansionNotRequiredAnnotation(newPVC)
 
 	newPVC = mergeStorageResourceStatus(newPVC, v1.PersistentVolumeClaimNodeResizePending)
+	// Raise allocatedResources to the capacity the driver actually provisioned.
+	// A CSI driver may return a capacity larger than requested (for example,
+	// rounding up to a whole GiB). If allocatedResources is left below
+	// pv.Spec.Capacity, the kubelet's node expander keeps observing
+	// desired (pv.Spec.Capacity) > actual (allocatedResources), so it retries
+	// the node expansion on every sync and returns success without backoff, and
+	// ResourceQuota is undercharged relative to the real PV capacity.
+	newPVC = mergeStorageAllocatedResources(newPVC, newSize)
 	updatedPVC, err := util.PatchClaim(ctrl.kubeClient, pvc, newPVC, true /* addResourceVersionCheck */)
 
 	if err != nil {
@@ -179,6 +189,12 @@ func (ctrl *resizeController) markOverallExpansionAsFinished(
 
 	// this will ensure that kubelet does not try to resize volume again
 	newPVC = ctrl.addNodeExpansionNotRequiredAnnotation(newPVC)
+
+	// Keep allocatedResources in sync with the capacity the driver actually
+	// provisioned (which may be rounded up above the requested size), matching
+	// Status.Capacity set above. Otherwise ResourceQuota is undercharged
+	// relative to the real PV capacity.
+	newPVC = mergeStorageAllocatedResources(newPVC, newSize)
 
 	updatedPVC, err := util.PatchClaim(ctrl.kubeClient, pvc, newPVC, true /* addResourceVersionCheck */)
 	if err != nil {
